@@ -9,6 +9,7 @@ from .views import (
     ActiveEntitiesAPIView,
     EntityStatusUpdateAPIView,
     VerificationQueueAPIView,
+    VerificationDocumentDownloadAPIView,
     VerificationActionAPIView,
 )
 
@@ -24,5 +25,10 @@ urlpatterns = [
     path("admin/entities/", ActiveEntitiesAPIView.as_view(), name="admin-entities"),
     path("admin/entities/<int:pk>/status/", EntityStatusUpdateAPIView.as_view(), name="admin-entity-status"),
     path("admin/verification-queue/", VerificationQueueAPIView.as_view(), name="admin-verification-queue"),
+    path(
+        "admin/verification-documents/<int:pk>/download/",
+        VerificationDocumentDownloadAPIView.as_view(),
+        name="verification-document-download",
+    ),
     path("admin/verification-queue/<int:pk>/action/", VerificationActionAPIView.as_view(), name="admin-verification-action"),
 ]

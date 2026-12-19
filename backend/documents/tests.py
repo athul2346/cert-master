@@ -1126,3 +1126,15 @@ class CertificateReferencePlaceholderTests(DocumentApiMixin, TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn(document.reference, response.data["rendered_html"])
+
+    @override_settings(CERT_FRONTEND_URL=None)
+    def test_active_document_render_requires_frontend_url(self):
+        document = self._document("active", "ACTIVE")
+        response = self.client.post(
+            "/api/render/",
+            {"template_id": self.template.pk, "document_id": document.pk},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("CERT_FRONTEND_URL", response.data["detail"])

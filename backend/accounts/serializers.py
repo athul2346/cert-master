@@ -1,5 +1,5 @@
 from django.contrib.auth import authenticate
-from django.conf import settings
+from django.urls import reverse
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
 from .models import CompanyProfile, CompanyVerificationDocument
@@ -115,14 +115,14 @@ class CompanyVerificationDocumentSerializer(serializers.ModelSerializer):
         if not obj.file:
             return None
 
-        # 1. Get the file name from the database (e.g., "german_invoice.pdf" or "verification_docs/sample.pdf")
-        file_path = obj.file.name
-
-        # 2. Pull the base Supabase URL from settings
-        supabase_url = settings.SUPABASE_URL
-
-        # 3. Return the perfectly formatted URL
-        return f"{supabase_url}/storage/v1/object/public/media/{file_path}"
+        # Verification documents are private KYC material. Never expose a
+        # direct public storage URL (local or Supabase); always point at the
+        # authenticated admin-only download endpoint.
+        path = reverse("verification-document-download", args=[obj.pk])
+        request = self.context.get("request")
+        if request is not None:
+            return request.build_absolute_uri(path)
+        return path
 
 
 class EntitySerializer(serializers.ModelSerializer):

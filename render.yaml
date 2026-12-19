@@ -6,7 +6,7 @@ services:
     dockerContext: ./
     rootDir: ./
     # Release phase: runs with production env vars (DB + Supabase) present.
-    preDeployCommand: "python manage.py migrate --noinput && python manage.py collectstatic --noinput"
+    preDeployCommand: "python manage.py migrate --noinput && python manage.py createcachetable && python manage.py collectstatic --noinput"
     envVars:
       - key: PYTHON_VERSION
         value: 3.12
@@ -25,5 +25,27 @@ services:
         value: https://oauther-fqj8.vercel.app
       - key: CSRF_TRUSTED_ORIGINS
         value: https://oauther-fqj8.vercel.app
+      - key: CERT_FRONTEND_URL
+        value: https://oauther-fqj8.vercel.app
+      # Render's filesystem is ephemeral, so keep media/static in Supabase.
+      - key: STORAGE_BACKEND
+        value: supabase
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
+      # Email (SMTP or Resend). Provide values in Render (or replace with
+      # the provider you use; EMAIL_PROVIDER=smtp|resend).
+      - key: EMAIL_PROVIDER
+        sync: false
+      - key: EMAIL_HOST
+        sync: false
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
     autoDeploy: true
-

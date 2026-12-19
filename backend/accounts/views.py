@@ -1,3 +1,6 @@
+import mimetypes
+import os
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, generics, filters
@@ -6,6 +9,7 @@ from rest_framework.permissions import IsAdminUser
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.throttling import AnonRateThrottle, ScopedRateThrottle
 from django.contrib.auth import login, logout
+from django.http import FileResponse
 from django.middleware.csrf import get_token
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
@@ -419,6 +423,46 @@ class VerificationQueueAPIView(generics.ListAPIView):
             "requests": page["results"],
         }
         return response
+
+
+class VerificationDocumentDownloadAPIView(APIView):
+    """Admin-only download of a private verification document."""
+
+    permission_classes = [IsAdminUser]
+
+    def get(self, request, pk):
+        try:
+            document = CompanyVerificationDocument.objects.get(pk=pk)
+        except CompanyVerificationDocument.DoesNotExist:
+            return Response(
+                {"detail": "Verification document not found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not document.file:
+            return Response(
+                {"detail": "Verification document has no file"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            file_handle = document.file.open("rb")
+        except (FileNotFoundError, OSError):
+            return Response(
+                {"detail": "Verification document file is missing"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        filename = os.path.basename(document.file.name)
+        content_type = (
+            mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        )
+        return FileResponse(
+            file_handle,
+            content_type=content_type,
+            as_attachment=False,
+            filename=filename,
+        )
 
 
 class VerificationActionAPIView(APIView):
