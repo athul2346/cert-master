@@ -259,6 +259,11 @@ SUPABASE_KEY = os.getenv('SUPABASE_KEY')
 SUPABASE_MEDIA_BUCKET = os.getenv('SUPABASE_MEDIA_BUCKET', 'media')
 SUPABASE_STATIC_BUCKET = os.getenv('SUPABASE_STATIC_BUCKET', 'static')
 
+# The storage package defaults every upload to application/octet-stream.
+# Browsers then refuse to apply CSS/JS/SVG served from Supabase, so ask it to
+# infer the Content-Type from the file extension instead.
+SUPABASE_STORAGE_TRUST_FILE_EXTENSION_CONTENT_TYPE = True
+
 # Storage backend:
 # - "local": files live on this server (Docker volume/bind mount). Use this
 #   for self-hosted deployments.

@@ -153,6 +153,11 @@ Also back up the `./data/media` directory (verification uploads).
   assets through Supabase public URLs. `media` stores verification uploads
   (served to admins only through the API).
 - `STORAGE_BACKEND=supabase` with `SUPABASE_URL` / `SUPABASE_KEY` set in Render.
+- `SUPABASE_KEY` must be the Supabase **service_role** key for server-side
+  uploads/collectstatic (the anon key is subject to Storage RLS and will fail
+  with `new row violates row-level security policy`). Keep this key server-side
+  only. Alternatively, add explicit Storage RLS policies allowing the anon key
+  to insert/select/update/delete in the `static` and `media` buckets.
 - If your bucket names differ, set `SUPABASE_STATIC_BUCKET` and
   `SUPABASE_MEDIA_BUCKET` to the existing names.
 - Set email variables in Render (`EMAIL_PROVIDER` plus SMTP or Resend values).
