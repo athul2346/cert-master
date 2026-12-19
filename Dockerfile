@@ -10,19 +10,25 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -r requirements.txt
 
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+
 COPY backend/ .
 
-# Do NOT run migrate or collectstatic here: the database and Supabase
-# credentials are not available at image-build time. Static collection runs
-# in Render's pre-deploy phase (see render.yaml); migrations run at container
-# start and are idempotent, which also keeps local docker-compose working.
+# Run migrations, create the cache table and collect static files when the
+# container starts (never at image-build time, because env vars are absent).
+# The entrypoint then execs the CMD below.
 
-# Never run the web process as root.
-RUN adduser --disabled-password --gecos "" appuser \
-    && chown -R appuser:appuser /app
+# Never run the web process as root. Use UID/GID 1000 so bind-mounted host
+# directories can be owned by the same UID on the server.
+RUN adduser --disabled-password --gecos "" --uid 1000 appuser \
+    && mkdir -p /app/staticfiles /app/media \
+    && chown -R 1000:1000 /app
 USER appuser
 
 EXPOSE 8000
 
-# Render provides WEB_CONCURRENCY if you want to tune workers.
-CMD sh -c "python manage.py migrate --noinput && exec gunicorn backend.wsgi:application --bind 0.0.0.0:8000 --workers ${WEB_CONCURRENCY:-2} --timeout 120 --access-logfile - --error-logfile -"
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+
+# Render/Compose can tune workers with WEB_CONCURRENCY.
+CMD ["sh", "-c", "exec gunicorn backend.wsgi:application --bind 0.0.0.0:8000 --workers ${WEB_CONCURRENCY:-2} --timeout 120 --access-logfile - --error-logfile -"]

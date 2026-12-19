@@ -114,9 +114,8 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": int(os.getenv("PAGE_SIZE", "50")),
-    # Rate limiting. Uses Django's cache backend (LocMem by default): limits
-    # are per-process, so switch to Redis/DatabaseCache if you run more than
-    # one gunicorn worker or instance and need shared counters.
+    # Rate limiting. Uses Django's cache backend (DatabaseCache in production,
+    # LocMemCache under the test runner).
     "DEFAULT_THROTTLE_CLASSES": [
         "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.UserRateThrottle",
@@ -124,6 +123,22 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": _throttle_rates(),
 }
 
+
+if RUNNING_TESTS:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        }
+    }
+else:
+    # Shared across gunicorn workers/instances; create the table with
+    # `python manage.py createcachetable` (run by the container entrypoint).
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+            "LOCATION": os.getenv("CACHE_TABLE", "django_cache"),
+        }
+    }
 
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
@@ -161,22 +176,35 @@ WSGI_APPLICATION = "backend.wsgi.application"
 # Database
 # ------------------------------------------------------------------
 
+_db_ssl_env = os.getenv("DB_SSLMODE", "").strip().lower()
+
 if os.getenv("DATABASE_URL"):
     DATABASES = {
-        "default": dj_database_url.parse(os.getenv("DATABASE_URL"), conn_max_age=600)
+        "default": dj_database_url.parse(
+            os.getenv("DATABASE_URL"),
+            conn_max_age=int(os.getenv("DB_CONN_MAX_AGE", "600")),
+        )
     }
     DATABASES["default"]["ENGINE"] = "django.db.backends.postgresql"
-    DATABASES["default"].pop("OPTIONS", None)
-    DATABASES["default"].setdefault("OPTIONS", {})["sslmode"] = "require"
+    _db_options = DATABASES["default"].setdefault("OPTIONS", {})
+    if _db_ssl_env:
+        _db_options["sslmode"] = _db_ssl_env
+    elif "sslmode" not in _db_options:
+        # Preserve the secure default for managed/remote DATABASE_URL setups.
+        _db_options["sslmode"] = "require"
 else:
+    # Self-hosted / Docker Compose PostgreSQL (or a separately managed server
+    # Postgres reachable via POSTGRES_HOST/POSTGRES_PORT).
+    _local_sslmode = _db_ssl_env or "prefer"
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
             "NAME": os.getenv("POSTGRES_DB"),
             "USER": os.getenv("POSTGRES_USER"),
             "PASSWORD": os.getenv("POSTGRES_PASSWORD"),
-            "HOST": "db",
-            "PORT": 5432,
+            "HOST": os.getenv("POSTGRES_HOST", "db"),
+            "PORT": int(os.getenv("POSTGRES_PORT", "5432")),
+            "OPTIONS": {"sslmode": _local_sslmode} if _local_sslmode else {},
         }
     }
 
@@ -217,22 +245,59 @@ SUPABASE_KEY = os.getenv('SUPABASE_KEY')
 SUPABASE_MEDIA_BUCKET = os.getenv('SUPABASE_MEDIA_BUCKET', 'media')
 SUPABASE_STATIC_BUCKET = os.getenv('SUPABASE_STATIC_BUCKET', 'static')
 
-# Django 4.2+ Storage Configuration
-STORAGES = {
-    "default": {
-        "BACKEND": "accounts.storage.RootMediaStorage",
-    },
-    "staticfiles": {
-        "BACKEND": "django_supabase_storage.SupabaseStaticStorage",
-    },
-}
+# Storage backend:
+# - "local": files live on this server (Docker volume/bind mount). Use this
+#   for self-hosted deployments.
+# - "supabase": media/static live in Supabase buckets (Render deployment).
+# If unset, auto-detect: use Supabase when credentials are present, otherwise
+# local disk.
+STORAGE_BACKEND = os.getenv("STORAGE_BACKEND", "").strip().lower()
+if not STORAGE_BACKEND:
+    STORAGE_BACKEND = (
+        "supabase"
+        if os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_KEY")
+        else "local"
+    )
+if STORAGE_BACKEND not in ("local", "supabase"):
+    raise ImproperlyConfigured(
+        "STORAGE_BACKEND must be either 'local' or 'supabase'."
+    )
+if STORAGE_BACKEND == "supabase" and (
+    not SUPABASE_URL or not SUPABASE_KEY
+):
+    raise ImproperlyConfigured(
+        "STORAGE_BACKEND=supabase requires SUPABASE_URL and SUPABASE_KEY."
+    )
+
+if STORAGE_BACKEND == "local":
+    STORAGES = {
+        "default": {
+            "BACKEND": "django.core.files.storage.FileSystemStorage",
+        },
+        "staticfiles": {
+            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+        },
+    }
+    # Media is intentionally NOT served directly by nginx: uploaded files are
+    # verification documents and are only downloadable via the authenticated
+    # admin endpoint.
+    MEDIA_URL = "/media/"
+else:
+    # Django 4.2+ Storage Configuration
+    STORAGES = {
+        "default": {
+            "BACKEND": "accounts.storage.RootMediaStorage",
+        },
+        "staticfiles": {
+            "BACKEND": "django_supabase_storage.SupabaseStaticStorage",
+        },
+    }
+    # CRITICAL FIX: Supabase handles the URL. If we leave this as "/media/",
+    # the package prepends it, causing the double "media/media/" bug.
+    MEDIA_URL = ""
 
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
-
-# CRITICAL FIX: Supabase handles the URL. If we leave this as "/media/", 
-# the package prepends it, causing the double "media/media/" bug.
-MEDIA_URL = "" 
 MEDIA_ROOT = BASE_DIR / "media"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -327,7 +392,7 @@ OTP_EMAIL_SUBJECT = os.getenv("OTP_EMAIL_SUBJECT", "Your verification code")
 # ------------------------------------------------------------------
 
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", f"http://{socket.gethostname()}:8000")
-CERT_FRONTEND_URL = os.getenv("CERT_FRONTEND_URL")
+CERT_FRONTEND_URL = (os.getenv("CERT_FRONTEND_URL") or "").strip() or None
 
 
 # ------------------------------------------------------------------

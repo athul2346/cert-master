@@ -670,6 +670,11 @@ class CertificateRenderAPIView(APIView):
         # so the dummy QR from the template is returned untouched.
         qr_verify_url = None
         if document.status == "ACTIVE":
+            if not settings.CERT_FRONTEND_URL:
+                return Response(
+                    {"detail": "CERT_FRONTEND_URL is not configured."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
             qr_verify_url = (
                 f"{settings.CERT_FRONTEND_URL}/verify-qr/{document.uuid}"
             )
