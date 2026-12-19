@@ -33,6 +33,7 @@ class DocumentApiMixin:
             classification="private",
             country="IN",
             cin_number="CIN-1",
+            status="ACTIVE",
         )
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
@@ -463,6 +464,7 @@ class TemplateUniquenessTests(DocumentApiMixin, TestCase):
             classification="private",
             country="IN",
             cin_number="CIN-4",
+            status="ACTIVE",
         )
         self.client.force_authenticate(user=other_user)
 
@@ -782,6 +784,7 @@ class CsrfEnforcementTests(TestCase):
             classification="private",
             country="IN",
             cin_number="CIN-CSRF-1",
+            status="ACTIVE",
         )
         # enforce_csrf_checks mirrors production behaviour.
         self.client = APIClient(enforce_csrf_checks=True)
@@ -1057,6 +1060,7 @@ class DocumentReferenceTests(DocumentApiMixin, TestCase):
             classification="private",
             country="IN",
             cin_number="CIN-OTHER",
+            status="ACTIVE",
         )
         self.client.force_authenticate(user=other_user)
 

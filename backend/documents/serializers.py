@@ -340,7 +340,43 @@ class CompanyDocumentWithJsonSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 "document_type": f"Template is linked to document type '{template_type}'. Please use that document type or select a different template."
             })
-        
+
+        # A new document always starts as PENDING; it becomes ACTIVE only
+        # through the status endpoint (or a later update).
+        if self.instance is None and attrs.get("status", "PENDING") != "PENDING":
+            raise serializers.ValidationError(
+                {"status": "New documents must start as PENDING."}
+            )
+
+        never_expires = attrs.get(
+            "never_expires", getattr(self.instance, "never_expires", False)
+        )
+        expiry_date = attrs.get(
+            "expiry_date", getattr(self.instance, "expiry_date", None)
+        )
+
+        if never_expires and expiry_date:
+            raise serializers.ValidationError(
+                "If never_expires is true, expiry_date must be empty."
+            )
+
+        if not never_expires and not expiry_date:
+            raise serializers.ValidationError(
+                "expiry_date is required if document does not never expire."
+            )
+
+        # Only reject a past expiry when the caller is setting it; an
+        # untouched, already-lapsed date on an existing document must not
+        # block unrelated edits.
+        if (
+            "expiry_date" in attrs
+            and expiry_date
+            and expiry_date < date.today()
+        ):
+            raise serializers.ValidationError(
+                {"expiry_date": "expiry_date cannot be in the past."}
+            )
+
         return attrs
 
     def create(self, validated_data):
