@@ -48,7 +48,8 @@ class HostAndOriginTests(SimpleTestCase):
         return result.stdout.strip().split(" / ")
 
     def test_production_default_has_no_wildcard_host(self):
-        allowed, _cors, _csrf = self._boot()
+        # CORS/CSRF origins are intentionally empty (fail closed) when unset.
+        allowed = self._boot()[0]
         self.assertEqual(allowed, "localhost|127.0.0.1")
         self.assertNotIn("*", allowed)
         self.assertNotIn("onrender", allowed)

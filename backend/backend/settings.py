@@ -15,6 +15,7 @@ import logging
 import os
 import socket
 import sys
+import warnings
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 
@@ -122,6 +123,19 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_THROTTLE_RATES": _throttle_rates(),
 }
+
+# Number of reverse proxies in front of the app. Set NUM_PROXIES=1 behind a
+# single proxy (e.g. Render) so DRF throttles key on the real client IP
+# instead of a spoofable X-Forwarded-For header. With the bundled nginx
+# config (which overwrites X-Forwarded-For) it can stay unset.
+if os.getenv("NUM_PROXIES"):
+    REST_FRAMEWORK["NUM_PROXIES"] = int(os.environ["NUM_PROXIES"])
+
+# Signup verification-document limits (see accounts.views).
+VERIFICATION_DOC_MAX_FILES = int(os.getenv("VERIFICATION_DOC_MAX_FILES", "5"))
+VERIFICATION_DOC_MAX_BYTES = int(
+    os.getenv("VERIFICATION_DOC_MAX_BYTES", str(10 * 1024 * 1024))
+)
 
 
 if RUNNING_TESTS:
@@ -408,7 +422,26 @@ _DEV_ORIGINS = (
     "http://localhost:3000,http://127.0.0.1:3000"
 )
 
-CORS_ALLOWED_ORIGINS = _csv_env("CORS_ALLOWED_ORIGINS", _DEV_ORIGINS)
+def _origins_env(name):
+    """Origins from the environment; dev fallbacks only in DEBUG/tests.
+
+    A silent fallback to localhost/preview origins *with credentials* in
+    production would be a misconfiguration, so outside DEBUG an unset
+    variable fails closed: no cross-origin browser access is granted.
+    """
+    if os.getenv(name, "").strip():
+        return _csv_env(name, "")
+    if DEBUG or RUNNING_TESTS:
+        return _csv_env(name, _DEV_ORIGINS)
+    warnings.warn(
+        f"{name} is not set: no cross-origin browser origins are allowed. "
+        "Set it to your frontend origin(s), e.g. https://app.example.com.",
+        RuntimeWarning,
+    )
+    return []
+
+
+CORS_ALLOWED_ORIGINS = _origins_env("CORS_ALLOWED_ORIGINS")
 
 CORS_ALLOW_HEADERS = [
     "accept",
@@ -427,7 +460,7 @@ CORS_ALLOW_HEADERS = [
 # CSRF — FIXED
 # ------------------------------------------------------------------
 
-CSRF_TRUSTED_ORIGINS = _csv_env("CSRF_TRUSTED_ORIGINS", _DEV_ORIGINS)
+CSRF_TRUSTED_ORIGINS = _origins_env("CSRF_TRUSTED_ORIGINS")
 
 
 # ------------------------------------------------------------------

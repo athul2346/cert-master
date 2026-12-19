@@ -1,4 +1,6 @@
 from django.contrib.auth import authenticate
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.urls import reverse
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
@@ -73,6 +75,17 @@ class CompanySignupSerializer(serializers.Serializer):
         if User.objects.filter(email__iexact=value).exists():
             raise serializers.ValidationError("Email already exists")
         return value
+
+    def validate(self, attrs):
+        # Run AUTH_PASSWORD_VALIDATORS (length, common, numeric-only,
+        # similarity to the email). A transient User gives the similarity
+        # validator something to compare against.
+        candidate = User(email=attrs.get("email", ""))
+        try:
+            validate_password(attrs["password"], user=candidate)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"password": list(exc.messages)})
+        return attrs
 
     def validate_cin_number(self, value):
         if CompanyProfile.objects.filter(cin_number=value).exists():

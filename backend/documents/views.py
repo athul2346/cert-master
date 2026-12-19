@@ -1,6 +1,7 @@
 from rest_framework import generics, status
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny
+from accounts.permissions import IsActiveCompany
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -39,7 +40,7 @@ def ensure_document_editable(document):
 class DocumentTypeListCreateAPIView(generics.ListCreateAPIView):
     queryset = DocumentType.objects.all()
     serializer_class = DocumentTypeSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
 
     def get_queryset(self):
         company = self.request.user.company
@@ -59,7 +60,7 @@ class DocumentTypeListCreateAPIView(generics.ListCreateAPIView):
 class DocumentTypeRetrieveUpdateDestroyAPIView(generics.RetrieveUpdateDestroyAPIView):
     queryset = DocumentType.objects.all()
     serializer_class = DocumentTypeSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
 
     def get_queryset(self):
         company = self.request.user.company
@@ -131,7 +132,7 @@ class DocumentTypeRetrieveUpdateDestroyAPIView(generics.RetrieveUpdateDestroyAPI
 
 
 class DocumentTemplateListCreateAPIView(generics.ListCreateAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
     serializer_class = DocumentTemplateSerializer
 
     def get_queryset(self):
@@ -149,7 +150,7 @@ class DocumentTemplateListCreateAPIView(generics.ListCreateAPIView):
 class DocumentTemplateRetrieveUpdateDestroyAPIView(
     generics.RetrieveUpdateDestroyAPIView
 ):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
     serializer_class = DocumentTemplateSerializer
 
     def get_queryset(self):
@@ -184,7 +185,7 @@ class TemplatesByDocumentTypeAPIView(APIView):
     
     Returns all templates that belong to the specified document type.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
     serializer_class = DocumentTemplateSerializer
 
     def get(self, request, document_type_id):
@@ -238,7 +239,7 @@ class DocumentsByDocumentTypeAPIView(APIView):
     Returns all documents that belong to the specified document type
     for the logged-in user's company.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
     serializer_class = CompanyDocumentSerializer
 
     def get(self, request, document_type_id):
@@ -284,7 +285,7 @@ class DocumentsByDocumentTypeAPIView(APIView):
 
 
 class CompanyDocumentCreateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
 
     def post(self, request):
         serializer = CompanyDocumentWithJsonSerializer(
@@ -301,7 +302,7 @@ class CompanyDocumentCreateView(APIView):
 
 
 class CompanyDocumentListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
 
     def get(self, request):
         company = request.user.company
@@ -319,7 +320,7 @@ class CompanyDocumentListView(APIView):
 
 
 class CompanyDocumentDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
 
     def get_object(self, request, pk):
         company = request.user.company
@@ -389,7 +390,7 @@ class CompanyDocumentDetailView(APIView):
 class CompanyDocumentByReferenceAPIView(APIView):
     """Look up one of the caller's documents by its human-readable reference."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
 
     def get(self, request, reference):
         document = CompanyDocument.objects.prefetch_related('fields').filter(
@@ -475,7 +476,7 @@ class CompanyDocumentFieldUpdateView(APIView):
     
     All operations are atomic - they all succeed or fail together.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
 
     def get_object(self, request, pk):
         company = request.user.company
@@ -568,7 +569,7 @@ class CompanyDocumentStatusUpdateView(APIView):
         "status": "ACTIVE"   # one of: PENDING, ACTIVE, EXPIRED, REVOKED
     }
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
 
     def get_object(self, request, pk):
         company = request.user.company
@@ -623,7 +624,7 @@ class CertificateRenderAPIView(APIView):
         "rendered_html": "<html>...</html>"
     }
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
 
     def post(self, request):
         template_id = request.data.get("template_id")
@@ -700,7 +701,7 @@ class PredefinedTemplateListView(APIView):
     Returns metadata only; fetch a single package for its HTML and JSON.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
 
     def get(self, request):
         packages = predefined.list_packages()
@@ -715,7 +716,7 @@ class PredefinedTemplateDetailView(APIView):
     The payload can be posted as-is to /document-template/.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
 
     def get(self, request, slug):
         package = predefined.get_package(slug)
@@ -737,7 +738,7 @@ class PredefinedTemplateImportView(APIView):
     reported as a 409 instead of overwriting user edits.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsActiveCompany]
 
     def post(self, request, slug):
         package = predefined.get_package(slug)

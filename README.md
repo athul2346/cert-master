@@ -148,9 +148,19 @@ Also back up the `./data/media` directory (verification uploads).
 `render.yaml` remains configured for Render:
 
 - Postgres connection is injected from the Render database `cert-master-db`.
+- Create two Supabase Storage buckets before deploying: `static` and `media`.
+  `static` must be public so nginx-less Render can serve collected admin/static
+  assets through Supabase public URLs. `media` stores verification uploads
+  (served to admins only through the API).
 - `STORAGE_BACKEND=supabase` with `SUPABASE_URL` / `SUPABASE_KEY` set in Render.
+- If your bucket names differ, set `SUPABASE_STATIC_BUCKET` and
+  `SUPABASE_MEDIA_BUCKET` to the existing names.
 - Set email variables in Render (`EMAIL_PROVIDER` plus SMTP or Resend values).
 - Pre-deploy command runs migrate, create cache table and collectstatic.
+
+`collectstatic` failing with `Bucket not found` means the configured static
+bucket does not exist in the Supabase project (or the credentials point at a
+different Supabase project).
 
 If you deploy from the Render dashboard instead of the Blueprint, set the
 same environment variables and Pre-Deploy Command manually.

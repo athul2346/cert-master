@@ -4,6 +4,8 @@ import os
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, generics, filters
+from rest_framework.exceptions import ValidationError
+from django.conf import settings
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.permissions import IsAdminUser
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
@@ -35,6 +37,52 @@ from .serializers import (
     OTPVerifySerializer,
     OTPResendSerializer,
 )
+
+
+# ------------------------------------------------------------------
+# Verification-document upload validation
+# ------------------------------------------------------------------
+
+# extension -> accepted leading bytes. Extension alone is client-controlled,
+# so the file header is checked too.
+_ALLOWED_VERIFICATION_TYPES = {
+    ".pdf": (b"%PDF",),
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+}
+
+
+def validate_verification_uploads(files):
+    """Reject oversized, excessive or non PDF/PNG/JPG signup documents."""
+    max_files = settings.VERIFICATION_DOC_MAX_FILES
+    max_bytes = settings.VERIFICATION_DOC_MAX_BYTES
+
+    if len(files) > max_files:
+        raise ValidationError(
+            {"documents": [f"You can upload at most {max_files} documents."]}
+        )
+
+    for f in files:
+        ext = os.path.splitext(f.name or "")[1].lower()
+        signatures = _ALLOWED_VERIFICATION_TYPES.get(ext)
+        if signatures is None:
+            raise ValidationError(
+                {"documents": [f"'{f.name}': only PDF, PNG and JPG files are allowed."]}
+            )
+        if f.size > max_bytes:
+            raise ValidationError(
+                {"documents": [
+                    f"'{f.name}' is larger than {max_bytes // (1024 * 1024)} MB."
+                ]}
+            )
+        f.seek(0)
+        head = f.read(8)
+        f.seek(0)
+        if not any(head.startswith(sig) for sig in signatures):
+            raise ValidationError(
+                {"documents": [f"'{f.name}' does not look like a valid {ext[1:].upper()} file."]}
+            )
 
 
 @method_decorator(csrf_exempt, name="dispatch")
@@ -116,12 +164,16 @@ class CompanySignupView(APIView):
         serializer = CompanySignupSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
+        # Validate uploads before anything is created so a bad file does not
+        # leave a half-registered account behind.
+        docs = request.FILES.getlist("documents")
+        validate_verification_uploads(docs)
+
         with transaction.atomic():
             user = serializer.save()
 
             # Attach any verification documents uploaded with the signup
             # (multipart field name: "documents", repeatable)
-            docs = request.FILES.getlist("documents")
             for f in docs:
                 CompanyVerificationDocument.objects.create(
                     company=user.company, file=f
@@ -457,12 +509,18 @@ class VerificationDocumentDownloadAPIView(APIView):
         content_type = (
             mimetypes.guess_type(filename)[0] or "application/octet-stream"
         )
-        return FileResponse(
+        # Always download, never render in the browser: these are untrusted
+        # uploads served from the API origin. The sandbox CSP is a second
+        # layer in case a browser still tries to display the file.
+        response = FileResponse(
             file_handle,
             content_type=content_type,
-            as_attachment=False,
+            as_attachment=True,
             filename=filename,
         )
+        response["Content-Security-Policy"] = "sandbox; default-src 'none'"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
 
 
 class VerificationActionAPIView(APIView):
