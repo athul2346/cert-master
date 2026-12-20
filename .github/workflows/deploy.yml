@@ -1,0 +1,96 @@
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+
+# Never run two deploys at once; a second push waits for the first.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_DB: authdb
+          POSTGRES_USER: authuser
+          POSTGRES_PASSWORD: ci-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U authuser -d authdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      SECRET_KEY: ci-only-secret-key
+      DEBUG: "false"
+      POSTGRES_DB: authdb
+      POSTGRES_USER: authuser
+      POSTGRES_PASSWORD: ci-password
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      DB_SSLMODE: disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Run tests
+        run: python manage.py test
+        working-directory: backend
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Deploy on the server
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          ssh "$SSH_USER@$SSH_HOST" 'bash -s' <<'EOF'
+          set -euo pipefail
+          cd /opt/cert-master
+
+          git fetch origin main
+          git reset --hard origin/main
+
+          # Build the new image first; the old container keeps running if the build fails.
+          docker compose up -d --build
+
+          # Django rejects Host headers not in ALLOWED_HOSTS (HTTP 400), so send
+          # the first allowed host from the server's .env with the health check.
+          HEALTH_HOST=$(grep -E '^ALLOWED_HOSTS=' .env | cut -d= -f2- | cut -d, -f1 | tr -d ' "')
+
+          # Wait for Django (migrations run in the entrypoint) to answer.
+          for i in $(seq 1 30); do
+            if curl -fsS -H "Host: $HEALTH_HOST" http://127.0.0.1:8000/api/health/ >/dev/null; then
+              echo "Deploy OK"
+              docker image prune -f >/dev/null
+              exit 0
+            fi
+            sleep 3
+          done
+
+          echo "Health check failed; last web logs:"
+          docker compose logs --tail=60 web
+          exit 1
+          EOF
