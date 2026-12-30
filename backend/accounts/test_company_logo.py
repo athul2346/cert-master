@@ -218,5 +218,7 @@ class ProfileDetailsTests(ProfileMixin, TestCase):
         self.assertEqual(
             set(reply),
             {"verified", "company", "company_logo", "document_type", "recipient",
-             "issued_date", "expiry_date", "fields"},
+             "issued_date", "expiry_date", "fields",
+             # Code printed on the document.
+             "verification_code"},
         )

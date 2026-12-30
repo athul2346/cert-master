@@ -1,5 +1,6 @@
 import hashlib
 import re
+import secrets
 
 from django.db import models, transaction
 from django.utils import timezone
@@ -45,6 +46,31 @@ def allocate_reference(document):
         f"{document.company.short_code}-{sequence.type_code}-"
         f"{sequence.year}-{sequence.last_value:06d}"
     )
+
+
+# Verification code printed on issued documents, typed by people who can't scan
+# the QR. Letters and digits that look alike (0/O, 1/I) are left out.
+VERIFICATION_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+VERIFICATION_LENGTH = 12
+
+
+def new_verification_code():
+    """Random code such as 7KQ4-M9XP-2H6T; not derived from the document."""
+    code = "".join(
+        secrets.choice(VERIFICATION_ALPHABET) for _ in range(VERIFICATION_LENGTH)
+    )
+    return "-".join(code[i:i + 4] for i in range(0, VERIFICATION_LENGTH, 4))
+
+
+def clean_verification_code(typed):
+    """Typed code in its stored form, or None if it can't be a code.
+
+    Small letters, spaces and missing dashes are accepted.
+    """
+    code = re.sub(r"[\s-]", "", typed or "").upper()
+    if len(code) != VERIFICATION_LENGTH or set(code) - set(VERIFICATION_ALPHABET):
+        return None
+    return "-".join(code[i:i + 4] for i in range(0, VERIFICATION_LENGTH, 4))
 
 
 class DocumentSequence(models.Model):
@@ -247,6 +273,11 @@ class CompanyDocument(models.Model):
     # Human-readable, company-scoped certificate number. Never derived from
     # mutable fields and never regenerated once issued.
     reference = models.CharField(max_length=64, unique=True, editable=False)
+    # Code for checking the document by typing. Given when the document is
+    # issued and never changed afterwards; empty for drafts.
+    verification_code = models.CharField(
+        max_length=14, unique=True, null=True, blank=True, editable=False
+    )
 
     class Meta:
         constraints = [
@@ -279,7 +310,33 @@ class CompanyDocument(models.Model):
             return True
         return False
 
+    def _ensure_verification_code(self, update_fields):
+        """Give an issued document its code once; returns True if it was set."""
+        if update_fields is not None and "status" not in update_fields:
+            return False
+        if self.status != "ACTIVE" or self.verification_code:
+            return False
+        # Issued twice at the same moment: keep the code that was saved first.
+        stored = (
+            CompanyDocument.objects.select_for_update()
+            .filter(pk=self.pk)
+            .values_list("verification_code", flat=True)
+            .first()
+            if self.pk
+            else None
+        )
+        code = stored or new_verification_code()
+        while not stored and CompanyDocument.objects.filter(verification_code=code).exists():
+            code = new_verification_code()
+        self.verification_code = code
+        return True
+
+    @transaction.atomic
     def save(self, *args, **kwargs):
+        # Also write the verification code when only some columns are saved.
+        if self._ensure_verification_code(kwargs.get("update_fields")):
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = set(kwargs["update_fields"]) | {"verification_code"}
         # Also write the design when only some columns are being saved.
         if self._sync_issued_design(kwargs.get("update_fields")):
             if kwargs.get("update_fields") is not None:

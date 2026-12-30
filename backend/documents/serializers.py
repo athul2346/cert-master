@@ -191,6 +191,8 @@ class CompanyDocumentSerializer(serializers.ModelSerializer):
             "id",
             "reference",
             "uuid",
+            # Read-only; null until the document is issued.
+            "verification_code",
             "document_type",
             "template",
             "recipient",

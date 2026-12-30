@@ -43,6 +43,8 @@ def _throttle_rates():
         "otp_resend": "3/min",
         "signup": "5/hour",
         "verify_qr": "60/min",
+        # Typed verification codes (far too many to guess; same limit as a scan).
+        "verify_code": "60/min",
         # Logo pictures: browsers keep them, so this is rarely reached.
         "company_logo": "300/min",
     }

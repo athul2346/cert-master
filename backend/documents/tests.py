@@ -1322,6 +1322,8 @@ class IssuedDesignTests(DocumentApiMixin, TestCase):
             {
                 "id", "reference", "uuid", "document_type", "recipient", "fields",
                 "issued_date", "expiry_date", "never_expires", "status",
+                # Code printed on the document.
+                "verification_code",
             },
         )
 
@@ -1344,3 +1346,127 @@ class IssuedDesignTests(DocumentApiMixin, TestCase):
         self.assertIn("OLD Ann", self._render(issued))
         self.assertIn("NEW Bob", self._render(draft))
         self.assertEqual(self.company.issued_designs.count(), 1)
+
+
+class VerificationCodeTests(DocumentApiMixin, TestCase):
+    """The typed code of an issued document."""
+
+    FORMAT = r"^[2-9A-HJ-NP-Z]{4}(-[2-9A-HJ-NP-Z]{4}){2}$"
+
+    # Issues a draft the way the app does and returns the API answer.
+    def _issue(self, document):
+        response = self.client.patch(
+            f"/api/documents/{document.pk}/status/", {"status": "ACTIVE"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        return response.data
+
+    # Checks a code as a visitor who isn't signed in.
+    def _check(self, code):
+        return APIClient().get(f"/api/verify-code/{code}/")
+
+    def test_code_is_given_on_issue_and_not_before(self):
+        draft = self._document("Ann", "PENDING")
+        self.assertIsNone(draft.verification_code)
+        code = self._issue(draft)["verification_code"]
+        self.assertRegex(code, self.FORMAT)
+        draft.refresh_from_db()
+        self.assertEqual(draft.verification_code, code)
+
+    def test_code_is_saved_when_only_the_status_is_saved(self):
+        draft = self._document("Ann", "PENDING")
+        draft.status = "ACTIVE"
+        draft.save(update_fields=["status"])
+        draft.refresh_from_db()
+        self.assertRegex(draft.verification_code, self.FORMAT)
+
+    def test_code_never_changes(self):
+        document = self._document("Ann", "ACTIVE")
+        code = document.verification_code
+        for status in ("REVOKED", "ACTIVE", "EXPIRED", "ACTIVE"):
+            document.status = status
+            document.save()
+            document.refresh_from_db()
+            self.assertEqual(document.verification_code, code)
+
+    def test_issuing_twice_at_once_keeps_the_first_code(self):
+        first = self._document("Ann", "PENDING")
+        second = CompanyDocument.objects.get(pk=first.pk)
+        for copy in (first, second):
+            copy.status = "ACTIVE"
+            copy.save()
+        self.assertEqual(first.verification_code, second.verification_code)
+
+    def test_code_cannot_be_chosen_by_the_caller(self):
+        document = self._document("Ann", "PENDING")
+        response = self.client.patch(
+            f"/api/documents/{document.pk}/status/",
+            {"status": "ACTIVE", "verification_code": "AAAA-AAAA-AAAA"},
+            format="json",
+        )
+        self.assertNotEqual(response.data["verification_code"], "AAAA-AAAA-AAAA")
+
+    def test_typed_code_answers_like_the_qr(self):
+        document = self._document("Ann", "ACTIVE")
+        code = document.verification_code
+        scanned = APIClient().get(f"/api/verify-qr/{document.uuid}/")
+        self.assertTrue(scanned.data["verified"])
+        self.assertEqual(scanned.data["verification_code"], code)
+        # As printed, small letters, no dashes, spaces.
+        for typed in (code, code.lower(), code.replace("-", ""), code.replace("-", " ")):
+            response = self._check(typed)
+            self.assertEqual(response.status_code, 200, typed)
+            self.assertEqual(response.data, scanned.data)
+
+    def test_revoked_and_expired_documents_are_not_verified(self):
+        document = self._document("Ann", "ACTIVE")
+        for status in ("REVOKED", "EXPIRED"):
+            CompanyDocument.objects.filter(pk=document.pk).update(status=status)
+            response = self._check(document.verification_code)
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(
+                response.data, {"verified": False, "reason": f"Document status: {status}"}
+            )
+
+    def test_wrong_codes_and_other_numbers_are_not_found(self):
+        document = self._document("Ann", "ACTIVE")
+        self._document("Draft", "PENDING")
+        for typed in ("2222-2222-2222", "None", "0OI1-0OI1-0OI1", document.reference, "-", "x" * 500):
+            response = self._check(typed)
+            self.assertEqual(response.status_code, 404, typed)
+            self.assertFalse(response.data["verified"])
+
+    @override_settings(CERT_FRONTEND_URL="https://app.example.com")
+    def test_code_can_be_printed_by_a_design(self):
+        DocumentTemplate.objects.filter(pk=self.template.pk).update(
+            template_html="<html><body>{{verification_code}}</body></html>"
+        )
+        document = self._document("Ann", "PENDING")
+        payload = {"template_id": self.template.pk, "document_id": document.pk}
+        draft = self.client.post("/api/render/", payload, format="json").data
+        self.assertIn("Code is added when issued", draft["rendered_html"])
+        self.assertIsNone(draft["verification_code"])
+        code = self._issue(document)["verification_code"]
+        issued = self.client.post("/api/render/", payload, format="json").data
+        self.assertIn(code, issued["rendered_html"])
+        self.assertEqual(issued["verification_code"], code)
+        # The issuer printed with the code comes from the server, not the browser.
+        self.assertEqual(issued["company"], self.company.organisation_name)
+        self.assertIsNone(issued["company_logo"])
+
+    def test_documents_issued_before_get_a_code(self):
+        issued = [self._document(f"P{n}", "ACTIVE") for n in range(3)]
+        draft = self._document("Draft", "PENDING")
+        CompanyDocument.objects.update(verification_code=None)
+        migration = importlib.import_module(
+            "documents.migrations.0018_backfill_verification_codes"
+        )
+        migration.backfill_codes(apps, None)
+        codes = set()
+        for document in issued:
+            document.refresh_from_db()
+            self.assertRegex(document.verification_code, self.FORMAT)
+            codes.add(document.verification_code)
+        self.assertEqual(len(codes), 3)
+        draft.refresh_from_db()
+        self.assertIsNone(draft.verification_code)

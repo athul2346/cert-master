@@ -1137,6 +1137,27 @@ Cookie: sessionid={session_id}
 
 ---
 
+### 19. Verify Certificate by Code
+
+**Endpoint:** `GET /verify-code/{code}/` (public, 60 requests per minute per visitor)
+
+**URL Example:** `GET /verify-code/7KQ4-M9XP-2H6T/`
+
+For people who can't scan the QR. Small letters, spaces and missing dashes are
+accepted. The answer is the same as for `GET /verify-qr/{uuid}/`; an unknown code
+gives `404 {"verified": false, "reason": "Document not found"}`.
+
+**Where the code comes from**
+
+- Every document gets `verification_code` when it is issued. It is read-only, never
+  changes, and is `null` for drafts.
+- It is returned with the document, by `GET /verify-qr/{uuid}/` and by `POST /render/`.
+- Designs print it with `{{verification_code}}`.
+- `POST /api/render/` also returns `company` and `company_logo` (a URL, or `null`). The app
+  prints them with the code in the standard strip at the bottom of every page.
+
+---
+
 ## Quick Reference: curl Commands
 
 ### Save session after login:

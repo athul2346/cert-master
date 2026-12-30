@@ -16,6 +16,7 @@ from .views import (
     PredefinedTemplateDetailView,
     PredefinedTemplateImportView,
     VerifyQRAPIView,
+    VerifyCodeAPIView,
     CertificateRenderAPIView,
     HealthCheckAPIView
 )
@@ -39,5 +40,7 @@ urlpatterns = [
     path("documents/<int:pk>/status/", CompanyDocumentStatusUpdateView.as_view(), name="document-status-update"),
     path("render/", CertificateRenderAPIView.as_view(), name="document-render"),
     path("verify-qr/<uuid:uuid>/", VerifyQRAPIView.as_view(), name="verify-qr"),
+    # Check a document by the code printed on it, without scanning.
+    path("verify-code/<str:code>/", VerifyCodeAPIView.as_view(), name="verify-code"),
     path("health/", HealthCheckAPIView.as_view(), name="health-check"),
 ]

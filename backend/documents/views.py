@@ -16,6 +16,7 @@ from .models import (
     DocumentType, 
     CompanyDocument, 
     DocumentTemplate,
+    clean_verification_code,
 )
 from .serializers import (
     DocumentTypeSerializer, 
@@ -441,7 +442,10 @@ class VerifyQRAPIView(APIView):
                 {"verified": False, "reason": "Document not found"},
                 status=status.HTTP_404_NOT_FOUND
             )
+        return self.result(request, document)
 
+    def result(self, request, document):
+        """Answer for a found document; the same for a scan and a typed code."""
         # Check expiry
         if not document.never_expires and document.expiry_date:
             if document.expiry_date < now().date():
@@ -472,10 +476,39 @@ class VerifyQRAPIView(APIView):
                 "recipient": document.recipient,
                 "issued_date": document.issued_date,
                 "expiry_date": document.expiry_date,
+                # Shown so it can be compared with the code on the paper.
+                "verification_code": document.verification_code,
                 "fields": fields_dict,
             },
             status=status.HTTP_200_OK
         )
+
+
+class VerifyCodeAPIView(VerifyQRAPIView):
+    """
+    GET /verify-code/<code>/
+
+    Public check of the code printed on a document, for people who can't scan
+    the QR. Answers exactly like verify-qr.
+    """
+    # Counted apart from scans.
+    throttle_scope = "verify_code"
+
+    def get(self, request, code):
+        code = clean_verification_code(code)
+        document = (
+            CompanyDocument.objects.prefetch_related("fields")
+            .filter(verification_code=code)
+            .first()
+            if code
+            else None
+        )
+        if not document:
+            return Response(
+                {"verified": False, "reason": "Document not found"},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        return self.result(request, document)
 
 
 class CompanyDocumentFieldUpdateView(APIView):
@@ -679,6 +712,10 @@ class CertificateRenderAPIView(APIView):
         # available as an extra placeholder so templates can print it.
         document_json = {f.key: f.value for f in document.fields.all()}
         document_json["reference"] = document.reference
+        # Same for the verification code, which exists once the document is issued.
+        document_json["verification_code"] = (
+            document.verification_code or "Code is added when issued"
+        )
 
         # Only inject the real QR when the document is ACTIVE.
         # For any other status (PENDING / EXPIRED / REVOKED) we pass None
@@ -708,7 +745,14 @@ class CertificateRenderAPIView(APIView):
         )
 
         return Response(
-            {"rendered_html": rendered_html},
+            {
+                "rendered_html": rendered_html,
+                # Printed by the app in the standard strip at the bottom of every
+                # page: the code, and who issued the document.
+                "verification_code": document.verification_code,
+                "company": company.organisation_name,
+                "company_logo": company_logo_url(request, company),
+            },
             status=status.HTTP_200_OK
         )
 
