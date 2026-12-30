@@ -14,6 +14,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import check_password, make_password
 from django.core.mail import send_mail
 from django.db import transaction
+from django.template.loader import render_to_string
 from django.utils import timezone
 
 from .models import EmailOTP
@@ -115,23 +116,30 @@ def _create_otp(user, purpose, *, enforce_cooldown=True):
 
 
 def send_otp_email(email, code, purpose=EmailOTP.PURPOSE_SIGNUP):
-    expiry_minutes = _otp_setting("OTP_EXPIRY_MINUTES", 10)
-    subject = getattr(settings, "OTP_EMAIL_SUBJECT", "Your verification code")
-    body = (
-        f"Your verification code is: {code}\n\n"
-        f"It expires in {expiry_minutes} minutes. "
-        "If you did not request this code, you can ignore this email."
-    )
+    """Email the code with the Oathur design, plus a plain text version."""
+    # Values used in both email templates.
+    context = {
+        "otp": code,
+        "expiry_minutes": _otp_setting("OTP_EXPIRY_MINUTES", 10),
+        "email": email,
+    }
+    # "{code}" in the subject setting is replaced by the code.
+    subject = getattr(
+        settings, "OTP_EMAIL_SUBJECT", "Your verification code"
+    ).replace("{code}", code)
 
     try:
         send_mail(
             subject=subject,
-            message=body,
+            # Shown by email apps that can't display the design.
+            message=render_to_string("accounts/email/otp_verification.txt", context),
+            # The Oathur design.
+            html_message=render_to_string("accounts/email/otp_verification.html", context),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[email],
             fail_silently=False,
         )
-    except Exception as exc:  # network/SMTP/auth failures
+    except Exception as exc:  # network/SMTP/auth/template failures
         logger.exception("Failed to send %s OTP to %s", purpose, email)
         raise OTPDeliveryError() from exc
 

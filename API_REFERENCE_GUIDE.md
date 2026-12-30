@@ -185,6 +185,20 @@ X-CSRFToken: {csrf_token}
 
 ---
 
+### 2.1 Profile Details and Organisation Logo
+
+| Request | Reply |
+|---|---|
+| `GET /auth/me/` | `{"user": {...}, "organisation": {...}}` of the signed-in user |
+| `POST /auth/company/logo/` (multipart, field `logo`) | `200 {"company_logo": "https://.../<uuid>.png"}` |
+| `DELETE /auth/company/logo/` | `204` |
+| `GET /auth/company/logo/<uuid>.png` | The picture; public, no sign-in |
+
+- `POST /auth/login/` also returns `user` and `organisation`, next to everything it returned before.
+- `GET /verify-qr/<uuid>/` also returns `company_logo` (`null` without a logo).
+- Logos: PNG, JPG or WebP up to 2 MB (`COMPANY_LOGO_MAX_BYTES`), stored as a PNG of at most 512 px.
+  A file that can't be used gives `400 {"detail": "<reason>"}`.
+
 ## Document Types (Company-Specific)
 
 **Note:** Document Types are now company-specific. Each company can only see and manage their own document types.

@@ -1,3 +1,4 @@
+import logging
 import mimetypes
 import os
 
@@ -7,7 +8,7 @@ from rest_framework import status, generics, filters
 from rest_framework.exceptions import ValidationError
 from django.conf import settings
 from rest_framework.authentication import SessionAuthentication
-from rest_framework.permissions import IsAdminUser
+from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.throttling import AnonRateThrottle, ScopedRateThrottle
 from django.contrib.auth import login, logout
@@ -18,7 +19,9 @@ from django.utils.decorators import method_decorator
 from django.db import transaction
 from django.db.models import Count, Q
 from django.utils.timezone import now
+from .company_logo import clean_logo, company_logo_url
 from .models import CompanyProfile, CompanyVerificationDocument, User
+from .permissions import IsActiveCompany
 from .throttles import AccountScopedRateThrottle
 from .otp import (
     OTPCooldownError,
@@ -36,7 +39,10 @@ from .serializers import (
     VerificationActionSerializer,
     OTPVerifySerializer,
     OTPResendSerializer,
+    profile_details,
 )
+
+logger = logging.getLogger(__name__)
 
 
 # ------------------------------------------------------------------
@@ -117,10 +123,93 @@ class LoginView(APIView):
                 "organisation_name": company.organisation_name,
                 "status": company.status,
                 "entity_type": company.entity_type,
-            } if company else None
+            } if company else None,
+            # Details for the Profile page: "user" and "organisation".
+            **profile_details(request, user),
         }
 
         return Response(response_data, status=status.HTTP_200_OK)
+
+
+class MeView(APIView):
+    """
+    GET /api/auth/me/
+
+    Profile details of the signed-in user, the same as in the login reply, so
+    the Profile page is up to date without signing in again.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response(profile_details(request, request.user))
+
+
+class CompanyLogoView(APIView):
+    """
+    POST   /api/auth/company/logo/   multipart, field "logo": save or replace
+    DELETE /api/auth/company/logo/   remove
+
+    Always works on the logo of the signed-in user's own organisation.
+    """
+    permission_classes = [IsActiveCompany]
+    parser_classes = [MultiPartParser]
+
+    @staticmethod
+    def _set_logo(company, new_logo):
+        """Save the new logo (None = no logo), then delete the old file."""
+        old_name = company.logo.name if company.logo else None
+        company.logo = new_logo
+        company.save(update_fields=["logo"])
+        if old_name:
+            try:
+                company.logo.storage.delete(old_name)
+            except Exception:  # the change is saved; a left-over file does no harm
+                logger.warning("Could not delete old logo %s", old_name, exc_info=True)
+
+    def post(self, request):
+        company = request.user.company
+        self._set_logo(company, clean_logo(request.FILES.get("logo")))
+        return Response({"company_logo": company_logo_url(request, company)})
+
+    def delete(self, request):
+        company = request.user.company
+        if company.logo:
+            self._set_logo(company, None)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CompanyLogoFileView(APIView):
+    """
+    GET /api/auth/company/logo/<uuid>.png
+
+    The logo picture itself. Public, because the verification page shows it to
+    people without an account. It only finds files that are an organisation's
+    current logo, so nothing else in the media storage can be reached.
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "company_logo"
+
+    def get(self, request, name):
+        company = CompanyProfile.objects.filter(
+            logo=f"company_logos/{name}.png"
+        ).first()
+        not_found = Response(
+            {"detail": "Logo not found"}, status=status.HTTP_404_NOT_FOUND
+        )
+        if company is None:
+            return not_found
+        try:
+            picture = company.logo.open("rb")
+        except Exception:  # each storage reports a missing file its own way
+            logger.warning("Logo file %s is missing", company.logo.name, exc_info=True)
+            return not_found
+        response = FileResponse(picture, content_type="image/png")
+        # A new logo gets a new address, so browsers may keep this one.
+        response["Cache-Control"] = "public, max-age=86400"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
 
 
 class LogoutView(APIView):

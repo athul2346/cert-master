@@ -1,6 +1,7 @@
 from rest_framework import generics, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny
+from accounts.company_logo import company_logo_url
 from accounts.permissions import IsActiveCompany
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -34,6 +35,16 @@ def ensure_document_editable(document):
     if document.status == "ACTIVE":
         raise DocumentLocked(
             f"Document {document.pk} is ACTIVE and can no longer be modified."
+        )
+
+
+def ensure_never_issued(document):
+    """Reject content edits on documents that were issued at any time."""
+    ensure_document_editable(document)
+    if document.status != "PENDING":
+        raise DocumentLocked(
+            f"Document {document.pk} was already issued; its content can no "
+            "longer be modified."
         )
 
 
@@ -453,6 +464,8 @@ class VerifyQRAPIView(APIView):
             {
                 "verified": True,
                 "company": document.company.organisation_name,
+                # Shown next to the company name; None without a logo.
+                "company_logo": company_logo_url(request, document.company),
                 "document_type": (
                     document.document_type.name if document.document_type else None
                 ),
@@ -511,7 +524,8 @@ class CompanyDocumentFieldUpdateView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        ensure_document_editable(document)
+        # Values can only be edited on drafts, also not after revoking or expiring.
+        ensure_never_issued(document)
         
         serializer = PatchDocumentFieldSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -680,9 +694,15 @@ class CertificateRenderAPIView(APIView):
                 f"{settings.CERT_FRONTEND_URL}/verify-qr/{document.uuid}"
             )
 
+        # Issued documents keep the design they were issued with, whatever
+        # happened to the template since. Drafts use the template as it is.
+        template_html = template.template_html
+        if document.status != "PENDING" and document.issued_design_id:
+            template_html = document.issued_design.template_html
+
         # Render the certificate HTML
         rendered_html = render_certificate_html(
-            template_html=template.template_html,
+            template_html=template_html,
             document_json=document_json,
             qr_verify_url=qr_verify_url
         )

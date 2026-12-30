@@ -6,6 +6,9 @@ from .views import (
     CompanySignupView,
     OTPVerifyView,
     OTPResendView,
+    MeView,
+    CompanyLogoView,
+    CompanyLogoFileView,
     ActiveEntitiesAPIView,
     EntityStatusUpdateAPIView,
     VerificationQueueAPIView,
@@ -20,6 +23,11 @@ urlpatterns = [
     path("signup/", CompanySignupView.as_view(), name="company-signup"),
     path("otp/verify/", OTPVerifyView.as_view(), name="otp-verify"),
     path("otp/resend/", OTPResendView.as_view(), name="otp-resend"),
+
+    # Profile page: details, and the organisation logo
+    path("me/", MeView.as_view(), name="me"),
+    path("company/logo/", CompanyLogoView.as_view(), name="company-logo"),
+    path("company/logo/<uuid:name>.png", CompanyLogoFileView.as_view(), name="company-logo-file"),
 
     # Enterprise-admin dashboard
     path("admin/entities/", ActiveEntitiesAPIView.as_view(), name="admin-entities"),

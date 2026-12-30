@@ -43,6 +43,8 @@ def _throttle_rates():
         "otp_resend": "3/min",
         "signup": "5/hour",
         "verify_qr": "60/min",
+        # Logo pictures: browsers keep them, so this is rarely reached.
+        "company_logo": "300/min",
     }
     if RUNNING_TESTS:
         # Counters live in the process cache and would leak between test
@@ -135,6 +137,10 @@ if os.getenv("NUM_PROXIES"):
 VERIFICATION_DOC_MAX_FILES = int(os.getenv("VERIFICATION_DOC_MAX_FILES", "5"))
 VERIFICATION_DOC_MAX_BYTES = int(
     os.getenv("VERIFICATION_DOC_MAX_BYTES", str(10 * 1024 * 1024))
+)
+# Largest organisation logo that can be uploaded (see accounts.company_logo).
+COMPANY_LOGO_MAX_BYTES = int(
+    os.getenv("COMPANY_LOGO_MAX_BYTES", str(2 * 1024 * 1024))
 )
 
 
@@ -403,7 +409,10 @@ OTP_LENGTH = int(os.getenv("OTP_LENGTH", "6"))
 OTP_EXPIRY_MINUTES = int(os.getenv("OTP_EXPIRY_MINUTES", "10"))
 OTP_RESEND_COOLDOWN_SECONDS = int(os.getenv("OTP_RESEND_COOLDOWN_SECONDS", "60"))
 OTP_MAX_ATTEMPTS = int(os.getenv("OTP_MAX_ATTEMPTS", "5"))
-OTP_EMAIL_SUBJECT = os.getenv("OTP_EMAIL_SUBJECT", "Your verification code")
+# "{code}" is replaced by the code, so it can be read or copied from the notification.
+OTP_EMAIL_SUBJECT = os.getenv(
+    "OTP_EMAIL_SUBJECT", "Your verification code is {code}"
+)
 
 
 # ------------------------------------------------------------------

@@ -1,3 +1,4 @@
+import hashlib
 import re
 
 from django.db import models, transaction
@@ -112,6 +113,54 @@ class DocumentTemplate(models.Model):
     class Meta:
         unique_together = ["company", "template_name"]
 
+class IssuedDesign(models.Model):
+    """The template HTML as it was when documents were issued with it.
+
+    Templates stay editable, so an issued document points to this copy instead
+    of the live template. The same design is stored once, however many
+    documents are issued with it (designs can embed images and be large).
+    """
+
+    company = models.ForeignKey(
+        CompanyProfile,
+        on_delete=models.CASCADE,
+        related_name="issued_designs",
+    )
+    template_html = models.TextField()
+    # Fingerprint of the HTML, used to store the same design only once.
+    checksum = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "checksum"],
+                name="unique_issued_design",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.company_id} - {self.checksum[:12]}"
+
+    @classmethod
+    def for_template(cls, template_id):
+        """Copy of the template as stored now, or None if it doesn't exist."""
+        # Read it fresh: a cached document.template may be out of date.
+        template = (
+            DocumentTemplate.objects.filter(pk=template_id)
+            .only("company_id", "template_html")
+            .first()
+        )
+        if template is None:
+            return None
+        design, _ = cls.objects.get_or_create(
+            company_id=template.company_id,
+            checksum=hashlib.sha256(template.template_html.encode()).hexdigest(),
+            defaults={"template_html": template.template_html},
+        )
+        return design
+
+
 # class QRRecord(models.Model):
 #     id = models.UUIDField(
 #         primary_key=True,
@@ -154,6 +203,16 @@ class CompanyDocument(models.Model):
         related_name="template_documents",
         null=True,
         blank=True,
+    )
+
+    # Design the document was issued with. Empty until it becomes ACTIVE.
+    issued_design = models.ForeignKey(
+        IssuedDesign,
+        on_delete=models.RESTRICT,
+        related_name="documents",
+        null=True,
+        blank=True,
+        editable=False,
     )
 
     # qr = models.OneToOneField(
@@ -202,7 +261,29 @@ class CompanyDocument(models.Model):
             models.Index(fields=["status"]),
         ]
 
+    def _sync_issued_design(self, update_fields):
+        """Keep the design when the document is issued; returns True if changed.
+
+        Revoking, expiring and reactivating keep the design. Only a document
+        that goes back to PENDING is a draft again and is issued anew.
+        """
+        if update_fields is not None and "status" not in update_fields:
+            return False
+        # Issued now: keep a copy of the design.
+        if self.status == "ACTIVE" and not self.issued_design_id and self.template_id:
+            self.issued_design = IssuedDesign.for_template(self.template_id)
+            return self.issued_design_id is not None
+        # Draft again: follow the live template.
+        if self.status == "PENDING" and self.issued_design_id:
+            self.issued_design = None
+            return True
+        return False
+
     def save(self, *args, **kwargs):
+        # Also write the design when only some columns are being saved.
+        if self._sync_issued_design(kwargs.get("update_fields")):
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = set(kwargs["update_fields"]) | {"issued_design"}
         if not self.reference:
             update_fields = kwargs.get("update_fields")
             with transaction.atomic():

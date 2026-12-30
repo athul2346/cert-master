@@ -3,12 +3,14 @@ import re
 from datetime import timedelta
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core import mail
 from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from .models import CompanyProfile, EmailOTP, User
+from .otp import send_otp_email
 
 SIGNUP_PAYLOAD = {
     "email": "company@example.com",
@@ -220,6 +222,10 @@ class ResendBackendTests(TestCase):
         self.assertEqual(payload["to"], [SIGNUP_PAYLOAD["email"]])
         self.assertIn("Your verification code", payload["subject"])
 
+        # The design is sent along with the plain text.
+        self.assertIn("<html", payload["html"])
+        self.assertIn(extract_otp(payload["text"]), payload["html"])
+
         code = extract_otp(payload["text"])
         verified = self.client.post(
             "/api/auth/otp/verify/",
@@ -238,3 +244,40 @@ class ResendBackendTests(TestCase):
                 ["to@example.com"],
             )
         self.assertIn("RESEND_API_KEY", str(ctx.exception))
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class OTPEmailDesignTests(TestCase):
+    """The code email has the Oathur design and a plain text version."""
+
+    # Sends one email and returns it with its HTML part.
+    def _send(self, email="company@example.com"):
+        send_otp_email(email, "482913")
+        message = mail.outbox[-1]
+        return message, message.alternatives[0]
+
+    def test_both_versions_have_the_code_and_the_expiry(self):
+        message, (html, content_type) = self._send()
+        self.assertEqual(content_type, "text/html")
+        for text in (message.body, html):
+            self.assertIn("482913", text)
+            self.assertIn(f"{settings.OTP_EXPIRY_MINUTES} minutes", text)
+            self.assertIn("company@example.com", text)
+            # No unfilled values or developer notes may reach the user.
+            for leftover in ("{{", "{%", "{#", "accounts/otp.py"):
+                self.assertNotIn(leftover, text)
+
+    def test_subject_has_the_code(self):
+        message, _ = self._send()
+        self.assertEqual(message.subject, "Your verification code is 482913")
+
+    @override_settings(OTP_EMAIL_SUBJECT="Welcome")
+    def test_subject_set_on_the_server_still_works(self):
+        message, _ = self._send()
+        self.assertEqual(message.subject, "Welcome")
+
+    def test_address_is_escaped_in_the_design_only(self):
+        message, (html, _) = self._send("o'brien&co@example.com")
+        self.assertIn("o'brien&co@example.com", message.body)
+        self.assertNotIn("o'brien&co@example.com", html)
+        self.assertIn("o&#x27;brien&amp;co@example.com", html)

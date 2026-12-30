@@ -95,6 +95,9 @@ class CompanyProfile(models.Model):
     entity_type = models.CharField(max_length=100, blank=True)
     # Display location e.g. "San Francisco, CA"
     location = models.CharField(max_length=255, blank=True)
+    # Logo shown on the profile and the public verification page. Always a PNG
+    # made by accounts.company_logo.clean_logo.
+    logo = models.ImageField(upload_to="company_logos/", null=True, blank=True)
 
     status = models.CharField(
         max_length=20,

@@ -1,6 +1,42 @@
 from rest_framework import serializers
 from datetime import date
+from .exceptions import DocumentLocked
 from .models import DocumentType, CompanyDocument, DocumentTemplate, DocumentField
+
+# Table bookkeeping the frontend sends along in document_json; not certificate content.
+ROW_KEYS = {"id", "status", "uuid", "recipient", "backendDocId", "client_row_id"}
+
+
+def ensure_not_back_to_pending(document, new_status):
+    """An issued document can be revoked or expired, but never a draft again."""
+    if new_status == "PENDING" and document.status != "PENDING":
+        raise DocumentLocked(
+            f"Document {document.pk} was already issued and cannot go back to PENDING."
+        )
+
+
+def ensure_issued_content_unchanged(document, validated_data, document_json):
+    """Only expiry and status of a revoked or expired document may change."""
+    # Details of the certificate that differ from what was issued.
+    changed = [
+        name
+        for name in ("document_type", "template", "recipient", "issued_date")
+        if name in validated_data and validated_data[name] != getattr(document, name)
+    ]
+    if document_json is not None:
+        # Values that were changed, added or left out.
+        stored = document.get_fields_dict()
+        sent = {key: str(value) for key, value in document_json.items()}
+        changed += [
+            key
+            for key in sorted((set(stored) | set(sent)) - ROW_KEYS)
+            if stored.get(key, "") != sent.get(key, "")
+        ]
+    if changed:
+        raise DocumentLocked(
+            f"Document {document.pk} was already issued; its content can no "
+            f"longer be modified ({', '.join(changed)})."
+        )
 
 
 class DocumentTemplateNestedSerializer(serializers.ModelSerializer):
@@ -409,6 +445,11 @@ class CompanyDocumentWithJsonSerializer(serializers.ModelSerializer):
         # document is still editable (the DB lock only allows status changes
         # on ACTIVE rows).
         new_status = validated_data.pop("status", None)
+        # Issued documents: only a new expiry date or status is accepted.
+        ensure_not_back_to_pending(instance, new_status)
+        if instance.status != "PENDING":
+            ensure_issued_content_unchanged(instance, validated_data, document_json)
+            document_json = None  # unchanged: keep the stored fields as they are
 
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
@@ -481,6 +522,9 @@ class DocumentStatusUpdateSerializer(serializers.ModelSerializer):
         fields = ["status"]
 
     def validate_status(self, value):
+        if self.instance:
+            # An issued document must not become an editable draft again.
+            ensure_not_back_to_pending(self.instance, value)
         # Prevent reactivating an expired document without updating expiry_date
         if self.instance and self.instance.status == "EXPIRED" and value == "ACTIVE":
             if (

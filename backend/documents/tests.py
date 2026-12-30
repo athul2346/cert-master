@@ -1142,3 +1142,205 @@ class CertificateReferencePlaceholderTests(DocumentApiMixin, TestCase):
 
         self.assertEqual(response.status_code, 503)
         self.assertIn("CERT_FRONTEND_URL", response.data["detail"])
+
+class IssuedDesignTests(DocumentApiMixin, TestCase):
+    """An issued document keeps the design it was issued with."""
+
+    OLD = "<html><body>OLD {{NAME}}</body></html>"
+    NEW = "<html><body>NEW {{NAME}}</body></html>"
+
+    def setUp(self):
+        super().setUp()
+        DocumentTemplate.objects.filter(pk=self.template.pk).update(template_html=self.OLD)
+
+    # Creates a certificate that is not issued yet.
+    def _draft(self, name):
+        document = self._document(name, "PENDING")
+        DocumentField.objects.create(document=document, key="NAME", value=name)
+        return document
+
+    def _set_status(self, document, status):
+        response = self.client.patch(
+            f"/api/documents/{document.pk}/status/", {"status": status}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+
+    # Changes the template design the way the app does.
+    def _edit_template(self, html):
+        response = self.client.put(
+            f"/api/document-template/{self.template.pk}",
+            {
+                "document_type": self.document_type.pk,
+                "template_name": "cert",
+                "template_json": {},
+                "template_html": html,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+
+    @override_settings(CERT_FRONTEND_URL="https://app.example.com")
+    def _render(self, document, template=None):
+        response = self.client.post(
+            "/api/render/",
+            {"template_id": (template or self.template).pk, "document_id": document.pk},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        return response.data["rendered_html"]
+
+    def test_editing_the_template_does_not_change_issued_documents(self):
+        first = self._draft("Ann")
+        self._set_status(first, "ACTIVE")
+        self._edit_template(self.NEW)
+        second = self._draft("Bob")
+        self._set_status(second, "ACTIVE")
+
+        self.assertIn("OLD Ann", self._render(first))
+        self.assertIn("NEW Bob", self._render(second))
+
+    def test_drafts_follow_the_template(self):
+        draft = self._draft("Ann")
+        self.assertIn("OLD Ann", self._render(draft))
+        self._edit_template(self.NEW)
+        self.assertIn("NEW Ann", self._render(draft))
+        draft.refresh_from_db()
+        self.assertIsNone(draft.issued_design_id)
+
+    def test_design_survives_revoking_and_reactivating(self):
+        document = self._draft("Ann")
+        self._set_status(document, "ACTIVE")
+        self._edit_template(self.NEW)
+        self._set_status(document, "REVOKED")
+        self.assertIn("OLD Ann", self._render(document))
+        self._set_status(document, "ACTIVE")
+        self.assertIn("OLD Ann", self._render(document))
+
+    # Sends a full edit of a certificate, as the app does.
+    def _put(self, document, **changes):
+        payload = {
+            "document_type": self.document_type.pk,
+            "template": self.template.pk,
+            "recipient": document.recipient,
+            "never_expires": True,
+            # The app sends its row keys along with the values.
+            "document_json": {"id": "7", "status": "x", "NAME": document.recipient},
+        }
+        payload.update(changes)
+        return self.client.put(f"/api/documents/{document.pk}/", payload, format="json")
+
+    def test_issued_document_cannot_go_back_to_pending(self):
+        for status in ("ACTIVE", "REVOKED", "EXPIRED"):
+            document = self._draft(status)
+            self._set_status(document, "ACTIVE")
+            if status != "ACTIVE":
+                self._set_status(document, status)
+            response = self.client.patch(
+                f"/api/documents/{document.pk}/status/", {"status": "PENDING"}, format="json"
+            )
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(self._put(document, status="PENDING").status_code, 409)
+            document.refresh_from_db()
+            self.assertEqual(document.status, status)
+
+    def test_revoked_and_expired_content_is_locked(self):
+        for status in ("REVOKED", "EXPIRED"):
+            document = self._draft(status)
+            self._set_status(document, "ACTIVE")
+            self._set_status(document, status)
+            fields = document.get_fields_dict()
+
+            self.assertEqual(self._put(document, recipient="Other").status_code, 409)
+            self.assertEqual(
+                self._put(document, document_json={"NAME": "Other"}).status_code, 409
+            )
+            self.assertEqual(self._put(document, document_json={}).status_code, 409)
+            response = self.client.patch(
+                f"/api/documents/{document.pk}/update-fields/",
+                {"to_update": {"NAME": "Other"}},
+                format="json",
+            )
+            self.assertEqual(response.status_code, 409)
+            document.refresh_from_db()
+            self.assertEqual(document.recipient, status)
+            self.assertEqual(document.get_fields_dict(), fields)
+
+    def test_expired_document_can_still_be_renewed(self):
+        document = self._draft("Ann")
+        self._set_status(document, "ACTIVE")
+        self._edit_template(self.NEW)
+        self._set_status(document, "EXPIRED")
+
+        response = self._put(document, never_expires=False, expiry_date="2999-01-01")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["expiry_date"], "2999-01-01")
+        self._set_status(document, "ACTIVE")
+        self.assertIn("OLD Ann", self._render(document))
+        self.assertEqual(document.get_fields_dict(), {"NAME": "Ann"})
+
+    def test_another_template_id_does_not_change_an_issued_document(self):
+        document = self._draft("Ann")
+        self._set_status(document, "ACTIVE")
+        other = DocumentTemplate.objects.create(
+            company=self.company,
+            document_type=self.document_type,
+            template_name="other",
+            template_json={},
+            template_html=self.NEW,
+        )
+        self.assertIn("OLD Ann", self._render(document, other))
+
+    def test_issuing_through_put_keeps_the_design(self):
+        document = self._draft("Ann")
+        response = self.client.put(
+            f"/api/documents/{document.pk}/",
+            {
+                "document_type": self.document_type.pk,
+                "template": self.template.pk,
+                "recipient": "Ann",
+                "never_expires": True,
+                "document_json": {"NAME": "Ann"},
+                "status": "ACTIVE",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self._edit_template(self.NEW)
+        self.assertIn("OLD Ann", self._render(document))
+
+    def test_same_design_is_stored_once(self):
+        for name in ("Ann", "Bob", "Cy"):
+            self._set_status(self._draft(name), "ACTIVE")
+        self.assertEqual(self.company.issued_designs.count(), 1)
+
+    def test_responses_do_not_expose_the_design(self):
+        document = self._draft("Ann")
+        self._set_status(document, "ACTIVE")
+        response = self.client.get(f"/api/documents/{document.pk}/")
+        self.assertEqual(
+            set(response.data),
+            {
+                "id", "reference", "uuid", "document_type", "recipient", "fields",
+                "issued_date", "expiry_date", "never_expires", "status",
+            },
+        )
+
+    def test_issued_document_without_saved_design_uses_the_template(self):
+        document = self._draft("Ann")
+        CompanyDocument.objects.filter(pk=document.pk).update(status="ACTIVE")
+        self.assertIn("OLD Ann", self._render(document))
+
+    def test_backfill_freezes_documents_issued_earlier(self):
+        issued = self._draft("Ann")
+        draft = self._draft("Bob")
+        CompanyDocument.objects.filter(pk=issued.pk).update(status="ACTIVE")
+        migration = importlib.import_module(
+            "documents.migrations.0016_backfill_issued_designs"
+        )
+        migration.backfill_issued_designs(apps, None)
+        migration.backfill_issued_designs(apps, None)  # safe to repeat
+
+        self._edit_template(self.NEW)
+        self.assertIn("OLD Ann", self._render(issued))
+        self.assertIn("NEW Bob", self._render(draft))
+        self.assertEqual(self.company.issued_designs.count(), 1)

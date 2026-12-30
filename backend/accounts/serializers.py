@@ -4,6 +4,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.urls import reverse
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
+from .company_logo import company_logo_url
 from .models import CompanyProfile, CompanyVerificationDocument
 
 
@@ -52,6 +53,32 @@ class LoginSerializer(serializers.Serializer):
 
 
 User = get_user_model()
+
+
+def profile_details(request, user):
+    """The signed-in user and their organisation, as shown on the Profile page.
+
+    Sent with the login reply and by GET /api/auth/me/.
+    """
+    company = getattr(user, "company", None)
+    return {
+        "user": {
+            "email": user.email,
+            "role": "Admin" if (user.is_staff or user.is_superuser) else "Company",
+            "date_joined": user.created_at,
+        },
+        "organisation": {
+            "organisation_name": company.organisation_name,
+            "company_url": company.website_url or company.company_url,
+            "country": company.country,
+            "location": company.location,
+            "cin_number": company.cin_number,
+            "entity_type": company.entity_type,
+            "classification": company.classification,
+            "verification_status": company.status,
+            "company_logo": company_logo_url(request, company),
+        } if company else None,
+    }
 
 
 class CompanySignupSerializer(serializers.Serializer):

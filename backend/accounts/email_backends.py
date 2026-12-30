@@ -70,10 +70,11 @@ class ResendEmailBackend(BaseEmailBackend):
         if message.body:
             payload["text"] = message.body
 
+        # Django stores each alternative as (content, type), in that order.
         html_body = next(
             (
                 content
-                for content_type, content in message.alternatives
+                for content, content_type in message.alternatives
                 if content_type == "text/html"
             ),
             None,
